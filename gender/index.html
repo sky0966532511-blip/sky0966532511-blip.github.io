@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>性別辨識監控站</title>
+<style>
+  body{font-family:sans-serif;text-align:center;margin:0;padding:12px}
+  input,button{font-size:16px;padding:8px;margin:4px;width:90%;max-width:360px}
+  #box{position:relative;display:inline-block;width:100%;max-width:480px}
+  video{width:100%}
+  canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+  #result{font-size:28px;margin:8px}
+</style>
+</head>
+<body>
+<h2>性別辨識監控站</h2>
+<input id="user" placeholder="AIO 使用者名稱">
+<input id="key" type="password" placeholder="AIO 金鑰">
+<button id="start">開始辨識</button>
+<div id="result">尚未開始</div>
+<div id="status"></div>
+<div id="box"><video id="video" autoplay muted playsinline></video><canvas id="canvas"></canvas></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/dist/face-api.js"></script>
+<script>
+const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/model/";
+const FEED = "gender";
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("canvas");
+
+$("user").value = localStorage.getItem("aioUser") || "";
+$("key").value = localStorage.getItem("aioKey") || "";
+
+let candidate = "", count = 0, sent = "", sentAt = 0;
+
+$("start").onclick = async () => {
+  localStorage.setItem("aioUser", $("user").value.trim());
+  localStorage.setItem("aioKey", $("key").value.trim());
+  $("start").disabled = true;
+  try {
+    $("result").textContent = "載入模型中…";
+    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+    await faceapi.nets.ageGenderNet.loadFromUri(MODEL_URL);
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+    await video.play();
+    detect();
+  } catch (e) {
+    $("result").textContent = "啟動失敗：" + e.message;
+    $("start").disabled = false;
+  }
+};
+
+async function detect() {
+  const faces = await faceapi
+    .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions())
+    .withAgeAndGender();
+
+  const size = { width: video.videoWidth, height: video.videoHeight };
+  canvas.width = size.width;
+  canvas.height = size.height;
+  faceapi.draw.drawDetections(canvas, faceapi.resizeResults(faces, size));
+
+  // 多張臉時，只看最大（最靠近鏡頭）的那一張
+  faces.sort((a, b) => b.detection.box.area - a.detection.box.area);
+  let now = "none";
+  if (faces.length) {
+    const f = faces[0];
+    now = f.genderProbability > 0.85 ? f.gender : "unknown";
+    const name = f.gender === "male" ? "男性" : "女性";
+    $("result").textContent = `${name}（${Math.round(f.genderProbability * 100)}%）`;
+  } else {
+    $("result").textContent = "沒有偵測到人臉";
+  }
+
+  // 連續 5 次結果相同才算數，避免誤判
+  count = now === candidate ? count + 1 : 1;
+  candidate = now;
+  if (count >= 5 && now !== "unknown") {
+    const wait = Date.now() - sentAt;
+    // 結果改變（至少間隔 3 秒），或每 10 秒重送一次
+    if ((now !== sent && wait > 3000) || wait > 10000) send(now);
+  }
+  setTimeout(detect, 200);
+}
+
+async function send(value) {
+  sent = value;
+  sentAt = Date.now();
+  const user = $("user").value.trim();
+  try {
+    const res = await fetch(`https://io.adafruit.com/api/v2/${user}/feeds/${FEED}/data`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-AIO-Key": $("key").value.trim() },
+      body: JSON.stringify({ value })
+    });
+    $("status").textContent = res.ok ? "已上傳：" + value : "上傳失敗，代碼 " + res.status;
+  } catch (e) {
+    $("status").textContent = "上傳失敗：" + e.message;
+  }
+}
+</script>
+</body>
+</html>
